@@ -1,0 +1,19 @@
+# SynkWtch
+
+Syncs watch history and paused playback progress between Silo servers.
+
+## Features
+- **Real-time scrobble and watch push:** Mirrors watched toggles, unwatched toggles, and paused playback timestamps across peers.
+- **Scheduled and manual history pull:** Imports remote watch history and resume positions on schedule or on demand.
+- **Hub-and-Spoke or direct peer setups:** Sync two servers directly or relay across multiple Silo instances from a central hub.
+- **Per-profile mapping:** Maps individual user profiles by name or UUID across servers.
+
+## Installation
+1. Download `SynkWtch-0.3.7-linux-amd64.zip` from the [Releases](https://github.com/BinsonBuzz/SynkWtch/releases) page.
+2. In Silo, open **Settings -> Plugins -> Install from a file** and upload the `.zip` archive.
+
+## Setup
+1. Open **Settings -> Watch Providers -> SynkWtch**.
+2. Enter the target **Silo Server URL** (for example `http://192.168.1.1:8090`).
+3. Enter an **API key** from that user account with `catalog:read`, `libraries:read`, `watch:read`, and `watch:write` scopes.
+4. Enter the **Target Profile** name (or leave **Target Profile** blank on first Connect to list available profiles).
