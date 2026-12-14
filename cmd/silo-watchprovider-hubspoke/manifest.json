@@ -1,0 +1,101 @@
+{
+  "plugin_id": "silo.watchprovider.synkwtch",
+  "version": "0.4.0",
+  "silo_api_version": "v1",
+  "category": "Watch Providers",
+  "presentation": {
+    "display_name": "SynkWtch",
+    "summary": "Sync watch history and resume progress between Silo servers.",
+    "description_markdown": "Syncs watch history and paused playback progress between Silo servers.\n\nSupports real-time scrobble and watch push, scheduled or manual history pull, multi-server Hub-and-Spoke setups, and per-profile mapping.",
+    "setup_markdown": "> **Note:** Wherever the plugin says **SynkWtch API Key**, this is a **Silo API Key**. (The text is hardcoded.)\n\n1. Open **Settings -> Watch Providers -> SynkWtch**.\n2. Enter the target **Silo Server URL** (for example `http://192.168.1.1:8090`).\n3. Enter an **API key** from that user account with `catalog:read`, `libraries:read`, `watch:read`, and `watch:write` scopes.\n4. Enter the **Target Profile** name (or leave **Target Profile** blank on first Connect to list available profiles).\n\nMultiple servers can be synced from one API Key.",
+    "source_url": "https://github.com/BinsonBuzz/SynkWtch",
+    "publisher_name": "Vanguard",
+    "publisher_url": "https://github.com/BinsonBuzz/SynkWtch",
+    "license_spdx": "MIT"
+  },
+  "capabilities": [
+    {
+      "type": "watch_sync_provider.v1",
+      "id": "synkwtch",
+      "display_name": "SynkWtch",
+      "description": "Bidirectional watch history and playback progress sync between two Silo servers. Supports multiple servers and profiles.",
+      "config_schema": [
+        {
+          "key": "server_urls",
+          "title": "Your Silo server",
+          "description": "Enter the URL of the Silo Server you want to push real-time and pull scheduled updates from.",
+          "json_schema": "{\"type\":\"object\",\"properties\":{\"server_urls\":{\"type\":\"string\",\"minLength\":1}},\"required\":[\"server_urls\"]}",
+          "required": true,
+          "admin_form": {
+            "fields": [
+              {
+                "key": "server_urls",
+                "label": "Silo Server URL",
+                "description": "",
+                "control": "ADMIN_FORM_CONTROL_TEXT",
+                "placeholder": "http://192.168.1.1:8090",
+                "required": true
+              }
+            ]
+          }
+        },
+        {
+          "key": "target_profiles",
+          "title": "Your Profile",
+          "description": "Enter the profile name or UUID to sync.",
+          "json_schema": "{\"type\":\"object\",\"properties\":{\"target_profiles\":{\"type\":\"string\"}}}",
+          "required": false,
+          "admin_form": {
+            "fields": [
+              {
+                "key": "target_profiles",
+                "label": "Target Profile",
+                "description": "",
+                "control": "ADMIN_FORM_CONTROL_TEXT",
+                "placeholder": "Leave blank first to list profiles",
+                "required": false
+              }
+            ]
+          }
+        }
+      ],
+      "watch_sync_provider": {
+        "auth_methods": [
+          "WATCH_SYNC_AUTH_METHOD_API_KEY"
+        ],
+        "export_watched": true,
+        "export_unwatched": true,
+        "import_watched": true,
+        "import_progress": true,
+        "scrobble_playback": true,
+        "supported_media_types": [
+          "WATCH_SYNC_MEDIA_TYPE_MOVIE",
+          "WATCH_SYNC_MEDIA_TYPE_EPISODE",
+          "WATCH_SYNC_MEDIA_TYPE_SERIES"
+        ],
+        "external_id_namespaces": [
+          "tmdb",
+          "tvdb",
+          "imdb"
+        ],
+        "max_batch_size": 100,
+        "connection_settings": [
+          {
+            "key": "sync_progress",
+            "label": "Sync paused resume positions",
+            "description": "Mirror in-progress playback timestamps in addition to completed watches and manual toggles.",
+            "type": "WATCH_SYNC_CONNECTION_SETTING_TYPE_BOOLEAN",
+            "default_value": true
+          }
+        ]
+      }
+    }
+  ],
+  "checksum": "d6e545f194c60e2759d58cb675444999bb754817673d6d09d80f4a18d0bf9785",
+  "supported_platforms": [
+    {
+      "os": "linux",
+      "arch": "amd64"
+    }
+  ]
+}
