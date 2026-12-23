@@ -142,7 +142,7 @@ func validateTopology(peers []Peer, forcedRole Role) (*Topology, error) {
 	for _, p := range peers {
 		u, err := url.Parse(p.BaseURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-                        return nil, fmt.Errorf("URL %q: must start with http:// or https://", p.BaseURL)
+			return nil, fmt.Errorf("URL %q: must start with http:// or https://", p.BaseURL)
 		}
 		if p.APIKey == "" {
 			return nil, fmt.Errorf("missing API key for %s", p.BaseURL)

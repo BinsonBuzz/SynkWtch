@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	negativeCacheTTL = 10 * time.Minute
+	negativeCacheTTL = 60 * time.Minute
 	maxSeenEvents    = 4096
 	outboundDebounce = 4 * time.Second
 )
@@ -25,6 +25,7 @@ type ledgerEntry struct {
 	PositionSec float64
 	WatchedAt   time.Time
 	UpdatedAt   time.Time
+	PushedAt    time.Time
 	OriginPeer  string
 }
 
@@ -113,12 +114,6 @@ func seriesGroupKey(ids siloclient.ExternalIDs) string {
 		return "series:tvdb:" + ids.SeriesTVDB
 	case ids.SeriesIMDB != "":
 		return "series:imdb:" + ids.SeriesIMDB
-	case ids.TMDB != "":
-		return "series:tmdb:" + ids.TMDB
-	case ids.TVDB != "":
-		return "series:tvdb:" + ids.TVDB
-	case ids.IMDB != "":
-		return "series:imdb:" + ids.IMDB
 	case ids.SeriesTitle != "":
 		return fmt.Sprintf("series:title:%s:%d", strings.ToLower(strings.TrimSpace(ids.SeriesTitle)), ids.SeriesYear)
 	default:
@@ -254,6 +249,7 @@ func (e *Engine) ApplyLocalEvent(ctx context.Context, eventID string, rec silocl
 		return false, detail, fanErr
 	}
 
+	rec.PushedAt = now
 	e.mu.Lock()
 	e.recordLocked(key, rec, "local")
 	e.remoteWatches[key] = rec
@@ -319,11 +315,12 @@ func (e *Engine) PullAndRelay(ctx context.Context, since time.Time, wantWatched,
 			if !rec.Watched && rec.PositionSec <= 0 {
 				if hadPrev && prevRec.Watched {
 					unwatchedRec := siloclient.WatchRecord{
-						LocalItemID: rec.LocalItemID,
-						IDs:         rec.IDs,
-						Watched:     false,
-						PositionSec: 0,
-						UpdatedAt:   rec.UpdatedAt,
+						LocalItemID:     rec.LocalItemID,
+						IDs:             rec.IDs,
+						Watched:         false,
+						ExplicitUnwatch: true,
+						PositionSec:     0,
+						UpdatedAt:       rec.UpdatedAt,
 					}
 					if _, dup := emittedKeys[key]; !dup {
 						emittedKeys[key] = struct{}{}
@@ -360,11 +357,12 @@ func (e *Engine) PullAndRelay(ctx context.Context, since time.Time, wantWatched,
 				if peerRec, ok := seenOnPeer[k]; !ok || (!peerRec.Watched && peerRec.PositionSec <= 0) {
 					now := time.Now().UTC()
 					unwatchedRec := siloclient.WatchRecord{
-						LocalItemID: prevRec.LocalItemID,
-						IDs:         prevRec.IDs,
-						Watched:     false,
-						PositionSec: 0,
-						UpdatedAt:   now,
+						LocalItemID:     prevRec.LocalItemID,
+						IDs:             prevRec.IDs,
+						Watched:         false,
+						ExplicitUnwatch: true,
+						PositionSec:     0,
+						UpdatedAt:       now,
 					}
 					e.remoteWatches[k] = unwatchedRec
 					e.recordLocked(k, unwatchedRec, peer.ID)
@@ -506,8 +504,19 @@ func (e *Engine) shouldApplyLocked(key string, incoming siloclient.WatchRecord, 
 	if !exists {
 		return true
 	}
-	if prev.Watched == incoming.Watched && prev.Watched && prev.WatchedAt.Truncate(time.Second).Equal(incoming.WatchedAt.Truncate(time.Second)) {
-		return false
+	if prev.Watched && incoming.Watched {
+		if prev.WatchedAt.Sub(incoming.WatchedAt).Abs() <= 2*time.Minute {
+			return false
+		}
+		if sourcePeer != "local" {
+			if !prev.PushedAt.IsZero() && incoming.WatchedAt.Sub(prev.PushedAt).Abs() <= 5*time.Minute {
+				return false
+			}
+			if (prev.OriginPeer == "local" || prev.OriginPeer == "persisted") && incoming.WatchedAt.Sub(prev.UpdatedAt).Abs() <= 5*time.Minute {
+				return false
+			}
+		}
+		return incoming.WatchedAt.After(prev.WatchedAt)
 	}
 	if prev.Watched == incoming.Watched && !incoming.Watched && prev.PositionSec == incoming.PositionSec && incoming.UpdatedAt.Sub(prev.UpdatedAt).Abs() <= 5*time.Second {
 		return false
@@ -524,6 +533,7 @@ func (e *Engine) recordLocked(key string, rec siloclient.WatchRecord, origin str
 		PositionSec: rec.PositionSec,
 		WatchedAt:   rec.WatchedAt.UTC(),
 		UpdatedAt:   rec.UpdatedAt.UTC(),
+		PushedAt:    rec.PushedAt.UTC(),
 		OriginPeer:  origin,
 	}
 }

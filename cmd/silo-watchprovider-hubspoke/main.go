@@ -235,7 +235,7 @@ func (s *watchSyncServer) ApplyEvents(ctx context.Context, req *pluginv1.WatchSy
 		}
 	}
 
-	batchDeadline := time.Now().Add(12 * time.Second)
+	batchDeadline := time.Now().Add(30 * time.Second)
 	results := make([]*pluginv1.WatchSyncApplyResult, 0, len(rawEvents))
 	for i, ev := range rawEvents {
 		if i > 0 && (time.Now().After(batchDeadline) || ctx.Err() != nil) {
@@ -412,6 +412,7 @@ func eventToWatchRecord(ev *pluginv1.WatchSyncEvent, syncProgress bool) (silocli
 		return rec, true
 	case pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_MARK_UNWATCHED:
 		rec.Watched = false
+		rec.ExplicitUnwatch = true
 		rec.PositionSec = 0
 		return rec, true
 	case pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_SCROBBLE_START,
@@ -422,7 +423,7 @@ func eventToWatchRecord(ev *pluginv1.WatchSyncEvent, syncProgress bool) (silocli
 			rec.WatchedAt = ts
 			return rec, true
 		}
-		if !syncProgress {
+		if !syncProgress || rec.PositionSec <= 0 {
 			return siloclient.WatchRecord{}, false
 		}
 		rec.Watched = false
@@ -454,18 +455,15 @@ func watchRecordToRemoteState(rec siloclient.WatchRecord, wantWatched, wantProgr
 	if rec.IDs.SeriesIMDB != "" {
 		seriesExt["imdb"] = rec.IDs.SeriesIMDB
 	}
-	if len(seriesExt) == 0 {
-		for k, v := range ext {
-			seriesExt[k] = v
+	if rec.IDs.MediaType == "episode" {
+		if len(ext) == 0 && (len(seriesExt) == 0 || rec.IDs.SeasonNumber <= 0 || rec.IDs.EpisodeNumber <= 0) {
+			return nil
 		}
-	}
-	if len(ext) == 0 {
-		for k, v := range seriesExt {
-			ext[k] = v
+	} else {
+		seriesExt = nil
+		if len(ext) == 0 {
+			return nil
 		}
-	}
-	if len(ext) == 0 && len(seriesExt) == 0 {
-		return nil
 	}
 
 	mtype := pluginv1.WatchSyncMediaType_WATCH_SYNC_MEDIA_TYPE_MOVIE
@@ -554,7 +552,7 @@ func firstNonEmpty(vals ...string) string {
 }
 
 func main() {
-	sdkruntime.ServeManifest(manifestJSON, "0.4.0", sdkruntime.CapabilityServers{
+	sdkruntime.ServeManifest(manifestJSON, "0.4.1", sdkruntime.CapabilityServers{
 		WatchSyncProvider: &watchSyncServer{},
 	})
 }

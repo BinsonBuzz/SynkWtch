@@ -43,13 +43,21 @@ type ExternalIDs struct {
 }
 
 type WatchRecord struct {
-	LocalItemID string
-	IDs         ExternalIDs
-	Watched     bool
-	PositionSec float64
-	DurationSec float64
-	WatchedAt   time.Time
-	UpdatedAt   time.Time
+	LocalItemID     string
+	IDs             ExternalIDs
+	Watched         bool
+	ExplicitUnwatch bool `json:"explicit_unwatch,omitempty"`
+	PositionSec     float64
+	DurationSec     float64
+	WatchedAt       time.Time
+	UpdatedAt       time.Time
+	PushedAt        time.Time `json:"pushed_at,omitempty"`
+}
+
+type seasonCacheEntry struct {
+	expiresAt time.Time
+	found     bool
+	episodes  map[int]string
 }
 
 type Client struct {
@@ -60,14 +68,16 @@ type Client struct {
 	mu          sync.Mutex
 	profileID   string
 	nextReqTime time.Time
+	seasonCache map[string]seasonCacheEntry
 }
 
 func New(baseURL, apiKey, profileID string) *Client {
 	cleanBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	return &Client{
-		baseURL:   cleanBase,
-		apiKey:    strings.TrimSpace(apiKey),
-		profileID: strings.TrimSpace(profileID),
+		baseURL:     cleanBase,
+		apiKey:      strings.TrimSpace(apiKey),
+		profileID:   strings.TrimSpace(profileID),
+		seasonCache: make(map[string]seasonCacheEntry),
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -521,11 +531,15 @@ func (c *Client) LookupExternalIDs(ctx context.Context, itemID string) (tmdb, tv
 		firstNonEmpty(item.ExternalIDs.IMDB, item.IMDBID)
 }
 
+func idsConflict(a, b string) bool {
+	return a != "" && b != "" && !strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
 func (c *Client) ResolveTargetItemID(ctx context.Context, ids ExternalIDs) (string, error) {
 	if ids.MediaType == "episode" {
-		sTVDB := firstNonEmpty(ids.SeriesTVDB, ids.TVDB)
-		sTMDB := firstNonEmpty(ids.SeriesTMDB, ids.TMDB)
-		sIMDB := firstNonEmpty(ids.SeriesIMDB, ids.IMDB)
+		sTVDB := ids.SeriesTVDB
+		sTMDB := ids.SeriesTMDB
+		sIMDB := ids.SeriesIMDB
 
 		var candidates []string
 		if sTVDB != "" && ids.SeasonNumber > 0 && ids.EpisodeNumber > 0 {
@@ -553,56 +567,58 @@ func (c *Client) ResolveTargetItemID(ctx context.Context, ids ExternalIDs) (stri
 				seriesCandidates = append(seriesCandidates, "series-imdb-"+sIMDB)
 			}
 			for _, sid := range seriesCandidates {
-				if _, err := c.do(ctx, http.MethodGet, "/api/v2/catalog/items/"+url.PathEscape(sid), nil, nil); err == nil {
-					seriesFound = true
-				}
-				if epID := c.findEpisodeInSeries(ctx, sid, ids.SeasonNumber, ids.EpisodeNumber); epID != "" {
+				if epID, ok := c.findEpisodeInSeries(ctx, sid, ids.SeasonNumber, ids.EpisodeNumber); epID != "" {
 					return epID, nil
+				} else if ok {
+					seriesFound = true
+				} else if _, err := c.do(ctx, http.MethodGet, "/api/v2/catalog/items/"+url.PathEscape(sid), nil, nil); err == nil {
+					seriesFound = true
 				}
 			}
 		}
 
-		searchTitle := firstNonEmpty(ids.SeriesTitle, ids.Title)
-		queries := []string{sTMDB, sTVDB, sIMDB, searchTitle}
-		for _, q := range queries {
-			q = strings.TrimSpace(q)
-			if q == "" {
-				continue
-			}
-			path := "/api/v2/catalog?q=" + url.QueryEscape(q) + "&limit=10"
+		searchTitle := strings.TrimSpace(firstNonEmpty(ids.SeriesTitle, ids.Title))
+		if searchTitle != "" {
+			path := "/api/v2/catalog?q=" + url.QueryEscape(searchTitle) + "&limit=10"
 			var res struct {
 				Items []struct {
 					ContentID string `json:"content_id"`
 					ID        string `json:"id"`
 					Type      string `json:"type"`
 					Title     string `json:"title"`
+					Year      int    `json:"year"`
 					TMDBID    string `json:"tmdb_id"`
 					TVDBID    string `json:"tvdb_id"`
 					IMDBID    string `json:"imdb_id"`
 				} `json:"items"`
 			}
-			if _, err := c.do(ctx, http.MethodGet, path, nil, &res); err != nil {
-				continue
-			}
-			for _, it := range res.Items {
-				if it.Type != "series" {
-					continue
-				}
-				id := firstNonEmpty(it.ContentID, it.ID)
-				if id == "" {
-					continue
-				}
-				idMatch := (sTVDB != "" && (it.TVDBID == sTVDB || id == "series-tvdb-"+sTVDB)) ||
-					(sTMDB != "" && (it.TMDBID == sTMDB || id == "series-tmdb-"+sTMDB)) ||
-					(sIMDB != "" && (it.IMDBID == sIMDB || id == "series-imdb-"+sIMDB))
-				titleMatch := ids.SeriesTitle != "" && strings.EqualFold(strings.TrimSpace(it.Title), strings.TrimSpace(ids.SeriesTitle))
-				if !idMatch && !titleMatch {
-					continue
-				}
-				seriesFound = true
-				if ids.SeasonNumber > 0 && ids.EpisodeNumber > 0 {
-					if epID := c.findEpisodeInSeries(ctx, id, ids.SeasonNumber, ids.EpisodeNumber); epID != "" {
-						return epID, nil
+			if _, err := c.do(ctx, http.MethodGet, path, nil, &res); err == nil {
+				for _, it := range res.Items {
+					if it.Type != "series" {
+						continue
+					}
+					id := firstNonEmpty(it.ContentID, it.ID)
+					if id == "" {
+						continue
+					}
+					_, pTMDB, pTVDB, pIMDB, _, _, _, _, _ := ParseMediaItemID(id)
+					cTMDB := firstNonEmpty(it.TMDBID, pTMDB)
+					cTVDB := firstNonEmpty(it.TVDBID, pTVDB)
+					cIMDB := firstNonEmpty(it.IMDBID, pIMDB)
+					if idsConflict(sTMDB, cTMDB) || idsConflict(sTVDB, cTVDB) || idsConflict(sIMDB, cIMDB) {
+						continue
+					}
+					idMatch := (sTVDB != "" && cTVDB == sTVDB) || (sTMDB != "" && cTMDB == sTMDB) || (sIMDB != "" && cIMDB == sIMDB)
+					yearOK := ids.SeriesYear > 0 && it.Year == ids.SeriesYear
+					titleMatch := ids.SeriesTitle != "" && strings.EqualFold(strings.TrimSpace(it.Title), strings.TrimSpace(ids.SeriesTitle)) && yearOK
+					if !idMatch && !titleMatch {
+						continue
+					}
+					seriesFound = true
+					if ids.SeasonNumber > 0 && ids.EpisodeNumber > 0 {
+						if epID, _ := c.findEpisodeInSeries(ctx, id, ids.SeasonNumber, ids.EpisodeNumber); epID != "" {
+							return epID, nil
+						}
 					}
 				}
 			}
@@ -628,19 +644,13 @@ func (c *Client) ResolveTargetItemID(ctx context.Context, ids ExternalIDs) (stri
 	if ids.IMDB != "" {
 		candidates = append(candidates, fmt.Sprintf("%s-imdb-%s", prefix, ids.IMDB))
 	}
-
 	for _, cid := range candidates {
 		if _, err := c.do(ctx, http.MethodGet, "/api/v2/catalog/items/"+url.PathEscape(cid), nil, nil); err == nil {
 			return cid, nil
 		}
 	}
 
-	queries := []string{ids.TMDB, ids.TVDB, ids.IMDB, ids.Title}
-	for _, q := range queries {
-		q = strings.TrimSpace(q)
-		if q == "" {
-			continue
-		}
+	if q := strings.TrimSpace(ids.Title); q != "" {
 		path := "/api/v2/catalog?q=" + url.QueryEscape(q) + "&limit=10"
 		var res struct {
 			Items []struct {
@@ -648,28 +658,34 @@ func (c *Client) ResolveTargetItemID(ctx context.Context, ids ExternalIDs) (stri
 				ID        string `json:"id"`
 				Type      string `json:"type"`
 				Title     string `json:"title"`
+				Year      int    `json:"year"`
 				TMDBID    string `json:"tmdb_id"`
 				TVDBID    string `json:"tvdb_id"`
 				IMDBID    string `json:"imdb_id"`
 			} `json:"items"`
 		}
-		if _, err := c.do(ctx, http.MethodGet, path, nil, &res); err != nil {
-			continue
-		}
-		for _, it := range res.Items {
-			if it.Type != ids.MediaType {
-				continue
-			}
-			id := firstNonEmpty(it.ContentID, it.ID)
-			if id == "" {
-				continue
-			}
-			idMatch := (ids.TMDB != "" && (it.TMDBID == ids.TMDB || id == prefix+"-tmdb-"+ids.TMDB)) ||
-				(ids.TVDB != "" && (it.TVDBID == ids.TVDB || id == prefix+"-tvdb-"+ids.TVDB)) ||
-				(ids.IMDB != "" && (it.IMDBID == ids.IMDB || id == prefix+"-imdb-"+ids.IMDB))
-			titleMatch := ids.Title != "" && strings.EqualFold(strings.TrimSpace(it.Title), strings.TrimSpace(ids.Title))
-			if idMatch || titleMatch {
-				return id, nil
+		if _, err := c.do(ctx, http.MethodGet, path, nil, &res); err == nil {
+			for _, it := range res.Items {
+				if it.Type != ids.MediaType {
+					continue
+				}
+				id := firstNonEmpty(it.ContentID, it.ID)
+				if id == "" {
+					continue
+				}
+				_, pTMDB, pTVDB, pIMDB, _, _, _, _, _ := ParseMediaItemID(id)
+				cTMDB := firstNonEmpty(it.TMDBID, pTMDB)
+				cTVDB := firstNonEmpty(it.TVDBID, pTVDB)
+				cIMDB := firstNonEmpty(it.IMDBID, pIMDB)
+				if idsConflict(ids.TMDB, cTMDB) || idsConflict(ids.TVDB, cTVDB) || idsConflict(ids.IMDB, cIMDB) {
+					continue
+				}
+				idMatch := (ids.TMDB != "" && cTMDB == ids.TMDB) || (ids.TVDB != "" && cTVDB == ids.TVDB) || (ids.IMDB != "" && cIMDB == ids.IMDB)
+				yearOK := ids.Year > 0 && it.Year == ids.Year
+				titleMatch := ids.Title != "" && strings.EqualFold(strings.TrimSpace(it.Title), strings.TrimSpace(ids.Title)) && yearOK
+				if idMatch || titleMatch {
+					return id, nil
+				}
 			}
 		}
 	}
@@ -677,7 +693,16 @@ func (c *Client) ResolveTargetItemID(ctx context.Context, ids ExternalIDs) (stri
 	return "", ErrNotFoundOnPeer
 }
 
-func (c *Client) findEpisodeInSeries(ctx context.Context, seriesID string, season, episode int) string {
+func (c *Client) findEpisodeInSeries(ctx context.Context, seriesID string, season, episode int) (string, bool) {
+	cacheKey := fmt.Sprintf("%s|s%d", seriesID, season)
+	now := time.Now()
+	c.mu.Lock()
+	if entry, ok := c.seasonCache[cacheKey]; ok && now.Before(entry.expiresAt) {
+		c.mu.Unlock()
+		return entry.episodes[episode], entry.found
+	}
+	c.mu.Unlock()
+
 	path := fmt.Sprintf("/api/v2/catalog/series/%s/seasons/%d/episodes", url.PathEscape(seriesID), season)
 	var res struct {
 		Items []struct {
@@ -687,14 +712,21 @@ func (c *Client) findEpisodeInSeries(ctx context.Context, seriesID string, seaso
 		} `json:"items"`
 	}
 	if _, err := c.do(ctx, http.MethodGet, path, nil, &res); err != nil {
-		return ""
-	}
-	for _, ep := range res.Items {
-		if ep.EpisodeNumber == episode {
-			return firstNonEmpty(ep.ContentID, ep.ID)
+		if errors.Is(err, ErrNotFoundOnPeer) {
+			c.mu.Lock()
+			c.seasonCache[cacheKey] = seasonCacheEntry{expiresAt: time.Now().Add(10 * time.Minute), found: false}
+			c.mu.Unlock()
 		}
+		return "", false
 	}
-	return ""
+	eps := make(map[int]string, len(res.Items))
+	for _, ep := range res.Items {
+		eps[ep.EpisodeNumber] = firstNonEmpty(ep.ContentID, ep.ID)
+	}
+	c.mu.Lock()
+	c.seasonCache[cacheKey] = seasonCacheEntry{expiresAt: time.Now().Add(10 * time.Minute), found: true, episodes: eps}
+	c.mu.Unlock()
+	return eps[episode], true
 }
 
 func (c *Client) PushWatchState(ctx context.Context, targetItemID string, rec WatchRecord) error {
@@ -725,8 +757,11 @@ func (c *Client) PushWatchState(ctx context.Context, targetItemID string, rec Wa
 		_, err := c.do(ctx, http.MethodPost, "/api/v2/sync/progress", body, nil)
 		return err
 	}
-	_, err := c.do(ctx, http.MethodDelete, "/api/v2/watched/"+escapedID, nil, nil)
-	return err
+	if rec.ExplicitUnwatch {
+		_, err := c.do(ctx, http.MethodDelete, "/api/v2/watched/"+escapedID, nil, nil)
+		return err
+	}
+	return nil
 }
 
 func firstNonEmpty(vals ...string) string {

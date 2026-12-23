@@ -26,5 +26,7 @@ This plugin compiles against the Silo Plugin SDK (`github.com/Silo-Server/silo-p
 
 ```bash
 docker run --rm -v "$PWD":/src -v /path/to/silo-plugin-sdk:/sdk -w /src golang:alpine sh -c '
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o plugin ./cmd/silo-watchprovider-hubspoke
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o plugin ./cmd/silo-watchprovider-hubspoke
 '
+```
+Package `plugin` and `cmd/silo-watchprovider-hubspoke/manifest.json` into a `.zip` archive after updating the `checksum` field in `manifest.json` to match `sha256sum plugin`.

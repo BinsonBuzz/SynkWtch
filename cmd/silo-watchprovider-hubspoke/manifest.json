@@ -1,6 +1,6 @@
 {
   "plugin_id": "silo.watchprovider.synkwtch",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "silo_api_version": "v1",
   "category": "Watch Providers",
   "presentation": {
@@ -78,7 +78,7 @@
           "tvdb",
           "imdb"
         ],
-        "max_batch_size": 100,
+        "max_batch_size": 20,
         "connection_settings": [
           {
             "key": "sync_progress",
